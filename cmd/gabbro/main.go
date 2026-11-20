@@ -3,92 +3,106 @@ package main
 import (
 	"flag"
 	"fmt"
+	"io"
 	"os"
-	"time"
 
 	"github.com/Aetherx86/Gabbro/pkg/simulator"
 )
 
-const Version = "1.0.0"
+const Version = "0.2.0"
 
-func main() {
-	mode := flag.String("mode", "simulate", "Execution mode: 'simulate' (chaos simulation) or 'benchmark' (high-throughput)")
-	nodeCount := flag.Int("nodes", 5, "Number of Raft nodes in cluster (odd number recommended: 3, 5, 7)")
-	seed := flag.Int64("seed", 1337, "64-bit PRNG seed for deterministic chaos replay")
-	ops := flag.Int("ops", 200, "Number of state commands to propose and replicate")
-	dropRate := flag.Float64("drop-rate", 0.05, "Packet drop probability (0.0 to 1.0)")
-	maxJitter := flag.Uint("jitter", 4, "Maximum virtual tick latency delay")
-	showVersion := flag.Bool("version", false, "Print Gabbro version and exit")
+func run(args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("gabbro", flag.ContinueOnError)
+	fs.SetOutput(stderr)
 
-	flag.Parse()
+	mode := fs.String("mode", "simulate", "Execution mode: 'simulate', 'partition', or 'benchmark'")
+	nodeCount := fs.Int("nodes", 5, "Number of Raft nodes in cluster (odd number recommended: 3, 5, 7)")
+	seed := fs.Int64("seed", 1337, "64-bit PRNG seed for deterministic chaos replay")
+	ops := fs.Int("ops", 200, "Number of state commands to propose and replicate")
+	dropRate := fs.Float64("drop-rate", 0.05, "Packet drop probability (0.0 to 1.0)")
+	maxJitter := fs.Uint("jitter", 4, "Maximum virtual tick latency delay")
+	reorderRate := fs.Float64("reorder-rate", 0.0, "Packet reorder delay-spike probability (0.0 to 1.0)")
+	reorderDelay := fs.Uint("reorder-delay", 12, "Maximum additional delay ticks for reordered packets")
+	dupRate := fs.Float64("dup-rate", 0.0, "Packet duplication probability (0.0 to 1.0)")
+	clockSkew := fs.Float64("clock-skew", 0.0, "Maximum per-node virtual clock skew ratio (0.0 to 0.75)")
+	snapshotThreshold := fs.Uint64("snapshot-threshold", 0, "Auto-compact logs every N applied entries (0 disables)")
+	asymPartition := fs.Bool("asymmetric-partition", false, "Inject a scheduled asymmetric partition during simulation")
+	crashNode := fs.Bool("crash-node", false, "Inject a scheduled follower crash and recovery during simulation")
+	format := fs.String("format", "text", "Output report format: 'text' or 'json'")
+	outPath := fs.String("out", "", "Optional file path to write the simulation report (defaults to stdout)")
+	showVersion := fs.Bool("version", false, "Print Gabbro version and exit")
+
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
 
 	if *showVersion {
-		fmt.Printf("Gabbro Discrete-Event Raft Engine & Seeded Chaos Simulator v%s\n", Version)
-		os.Exit(0)
+		fmt.Fprintf(stdout, "Gabbro Discrete-Event Raft Engine & Seeded Chaos Simulator v%s\n", Version)
+		return 0
 	}
 
-	fmt.Printf("Gabbro Raft Simulator [Mode: %s | Nodes: %d | Seed: %d | Drop Rate: %.1f%%]\n",
-		*mode, *nodeCount, *seed, *dropRate*100)
-	fmt.Println("Initializing discrete-event virtual clock and in-memory CSP channels...")
+	if *format != "text" && *format != "json" {
+		fmt.Fprintf(stderr, "Error: invalid format %q: expected 'text' or 'json'\n", *format)
+		return 2
+	}
 
-	start := time.Now()
-	sim := simulator.New(*nodeCount, *seed)
-	sim.DropRate = *dropRate
-	sim.MaxDelayTicks = uint64(*maxJitter)
+	cfg := simulator.ScenarioConfig{
+		Mode:                *mode,
+		Nodes:               *nodeCount,
+		Seed:                *seed,
+		Ops:                 *ops,
+		DropRate:            *dropRate,
+		MaxDelayTicks:       uint64(*maxJitter),
+		ReorderRate:         *reorderRate,
+		ReorderExtraTicks:   uint64(*reorderDelay),
+		DuplicateRate:       *dupRate,
+		ClockSkew:           *clockSkew,
+		SnapshotThreshold:   *snapshotThreshold,
+		AsymmetricPartition: *asymPartition,
+		CrashNode:           *crashNode,
+	}
 
-	// Step 1: Bootstrap leader election
-	sim.Nodes[0].StartElection()
-	sim.RunUntil(100)
+	if err := cfg.Validate(); err != nil {
+		fmt.Fprintf(stderr, "Configuration Error: %v\n", err)
+		return 2
+	}
 
-	leader := sim.GetLeader()
-	if leader == nil {
-		fmt.Fprintln(os.Stderr, "Error: Initial leader election failed under current chaos settings. Retrying on node 1...")
-		sim.Nodes[1].StartElection()
-		sim.RunUntil(200)
-		leader = sim.GetLeader()
-		if leader == nil {
-			fmt.Fprintln(os.Stderr, "Fatal: Leader election could not achieve quorum.")
-			os.Exit(1)
+	report, simErr := simulator.RunScenario(Version, cfg)
+
+	var output []byte
+	if *format == "json" {
+		encoded, err := report.FormatJSON()
+		if err != nil {
+			fmt.Fprintf(stderr, "Error encoding JSON report: %v\n", err)
+			return 1
+		}
+		output = append(encoded, '\n')
+	} else {
+		output = []byte(report.FormatText())
+	}
+
+	if *outPath != "" {
+		if err := os.WriteFile(*outPath, output, 0o644); err != nil {
+			fmt.Fprintf(stderr, "Error writing report to %s: %v\n", *outPath, err)
+			return 1
+		}
+	} else {
+		if _, err := stdout.Write(output); err != nil {
+			fmt.Fprintf(stderr, "Error writing output: %v\n", err)
+			return 1
 		}
 	}
 
-	fmt.Printf("Initial Leader Elected: Node %d (Term: %d)\n", leader.ID, leader.CurrentTerm)
-
-	// Step 2: Propose commands
-	fmt.Printf("Proposing %d state commands under random packet jitter...\n", *ops)
-	for i := 1; i <= *ops; i++ {
-		cmd := fmt.Sprintf("TX_PAYLOAD_HASH_%04d", i)
-		leader.Propose(cmd)
-		if i%25 == 0 {
-			leader.BroadcastHeartbeats()
-			sim.RunUntil(sim.CurrentTick + 30)
+	if simErr != nil || !report.Passed {
+		if simErr != nil {
+			fmt.Fprintf(stderr, "Consensus Verification Failed: %v\n", simErr)
 		}
+		return 1
 	}
 
-	// Final stabilization ticks
-	for i := 0; i < 5; i++ {
-		leader.BroadcastHeartbeats()
-		sim.RunUntil(sim.CurrentTick + 50)
-	}
+	return 0
+}
 
-	elapsed := time.Since(start)
-
-	// Step 3: Verify consensus invariants
-	if err := sim.CheckLogConsistency(); err != nil {
-		fmt.Fprintf(os.Stderr, "Consensus Violation: %v\n", err)
-		os.Exit(1)
-	}
-
-	committedLeader := leader.CommitIndex
-	fmt.Println("\n=== Consensus Invariant Proof Certificate ===")
-	fmt.Printf("Election Safety Check:      PASS (0 split-brain occurrences)\n")
-	fmt.Printf("Log Matching Property:      PASS (0 divergent log entries)\n")
-	fmt.Printf("Leader Completeness Check:  PASS (Committed index: %d)\n", committedLeader)
-	fmt.Printf("State Machine Consistency:  PASS (All surviving nodes agree)\n")
-	fmt.Println("---------------------------------------------")
-	fmt.Printf("Virtual Simulation Ticks:   %d ticks\n", sim.CurrentTick)
-	fmt.Printf("RPC Packets Delivered:      %d messages\n", sim.TotalDelivered)
-	fmt.Printf("Chaos Packets Dropped:      %d messages (%.2f%% drop rate)\n",
-		sim.TotalDropped, float64(sim.TotalDropped)/float64(sim.TotalDelivered+sim.TotalDropped)*100)
-	fmt.Printf("Physical Execution Duration:%v (deterministic replayable)\n", elapsed)
+func main() {
+	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))
 }
