@@ -6,7 +6,7 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/Aetherx86/Gabbro/pkg/raft"
+	"github.com/omakasekim/Gabbro/pkg/raft"
 )
 
 func TestLeaderElection(t *testing.T) {

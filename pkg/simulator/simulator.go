@@ -8,7 +8,7 @@ import (
 	"sort"
 	"sync"
 
-	"github.com/Aetherx86/Gabbro/pkg/raft"
+	"github.com/omakasekim/Gabbro/pkg/raft"
 )
 
 // EventKind classifies discrete events processed on the virtual timeline.

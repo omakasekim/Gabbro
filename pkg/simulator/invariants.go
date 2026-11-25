@@ -5,7 +5,7 @@ import (
 	"sort"
 	"sync"
 
-	"github.com/Aetherx86/Gabbro/pkg/raft"
+	"github.com/omakasekim/Gabbro/pkg/raft"
 )
 
 // InvariantViolation captures a concrete breach of a Raft consensus safety property.

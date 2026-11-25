@@ -6,7 +6,7 @@ import (
 	"io"
 	"os"
 
-	"github.com/Aetherx86/Gabbro/pkg/simulator"
+	"github.com/omakasekim/Gabbro/pkg/simulator"
 )
 
 const Version = "0.2.0"

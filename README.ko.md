@@ -55,7 +55,7 @@ Gabbro는 물리적 벽시계 시간(Wall-clock time)과 OS 네트워크 소켓�
 ## 설치 및 빌드
 
 ```bash
-git clone https://github.com/Aetherx86/Gabbro.git
+git clone https://github.com/omakasekim/Gabbro.git
 cd Gabbro
 go build -o bin/gabbro ./cmd/gabbro
 ```

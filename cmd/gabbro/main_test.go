@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/Aetherx86/Gabbro/pkg/simulator"
+	"github.com/omakasekim/Gabbro/pkg/simulator"
 )
 
 func TestCLIVersion(t *testing.T) {
