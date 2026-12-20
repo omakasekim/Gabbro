@@ -45,7 +45,7 @@ Instead of binding raw TCP sockets and relying on `time.Sleep` delays, Gabbro mo
 Distributed consensus bugs (split-brain elections, lost commits, stale-reply regressions, or log divergence under asymmetric partitions and snapshot transfers) occur in narrow interleaving windows. Physical network tests suffer from non-reproducible CI flakiness and slow wall-clock timeouts.
 
 By replacing physical clocks and sockets with virtual discrete ticks:
-- **Deterministic Replay**: Passing the same `--seed` and flags reproduces the exact message delivery order, timer firings, fault timeline, cryptographic state digests, and JSON report byte-for-byte.
+- **Deterministic Replay**: Passing the same `--seed` and flags reproduces the exact message delivery order, timer firings, fault timeline, cryptographic state digests, and JSON report byte-for-byte, except for the three wall-clock measurements (`duration_ms`, `throughput.ops_per_second`, `throughput.rpc_per_second`).
 - **Fast Fault Exploration**: Multi-fault chaos runs with hundreds of committed entries execute in tens of milliseconds.
 - **Continuous Formal Auditing**: An invariant oracle checks all five Raft Figure 3 safety properties on every simulation step rather than only inspecting final state.
 

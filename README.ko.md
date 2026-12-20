@@ -4,7 +4,7 @@
 
 Gabbro는 물리적 벽시계 시간(Wall-clock time)과 OS 네트워크 소켓을 완전히 분리하고, 결정론적 이산 사건 시뮬레이터(Discrete-Event Simulator)로 구동되는 순수 Go 기반의 Raft 분산 합의 프로토콜 엔진입니다.
 
-실제 TCP 소켓이나 `time.Sleep` 대신 `(DeliveryTick, Seq)`로 정렬되는 가상 우선순위 큐를 통해 상태 머신 노드 간 RPC, 가상 타이머, 장애 이벤트를 교환합니다. 양방향/비대칭(단방향) 네트워크 분할, 패킷 유실, 지연 지터, 패킷 순서 뒤바뀜(Reorder), 패킷 중복(Duplicate), 노드별 가상 클럭 스큐(Clock Skew), 노드 크래시/복구, 로그 압축 및 스냅샷 전송(`InstallSnapshot`, Raft §7)이 64비트 PRNG 시드로 결정론적으로 제어되므로, 동일한 시드만으로 모든 실행 트레이스와 JSON 리포트를 바이트 단위로 재현할 수 있습니다.
+실제 TCP 소켓이나 `time.Sleep` 대신 `(DeliveryTick, Seq)`로 정렬되는 가상 우선순위 큐를 통해 상태 머신 노드 간 RPC, 가상 타이머, 장애 이벤트를 교환합니다. 양방향/비대칭(단방향) 네트워크 분할, 패킷 유실, 지연 지터, 패킷 순서 뒤바뀜(Reorder), 패킷 중복(Duplicate), 노드별 가상 클럭 스큐(Clock Skew), 노드 크래시/복구, 로그 압축 및 스냅샷 전송(`InstallSnapshot`, Raft §7)이 64비트 PRNG 시드로 결정론적으로 제어되므로, 동일한 시드만으로 모든 실행 트레이스와 JSON 리포트를 바이트 단위로 재현할 수 있습니다 (실제 벽시계 측정값인 `duration_ms`, `throughput.ops_per_second`, `throughput.rpc_per_second` 세 필드는 제외).
 
 ## 아키텍처 개요
 
