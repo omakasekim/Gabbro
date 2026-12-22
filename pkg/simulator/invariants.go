@@ -87,6 +87,7 @@ type InvariantOracle struct {
 
 	leaderLogs      map[leaderKey]*leaderLogRecord
 	committed       map[uint64]committedRecord
+	committedOrder  []uint64 // keys of committed, ascending
 	applied         map[uint64]appliedRecord
 	snapshotDigests map[uint64]snapshotRecord
 	appliedDigests  map[uint64]appliedRecord // LastApplied index -> expected digest
@@ -222,6 +223,7 @@ func (o *InvariantOracle) RecordApply(tick uint64, nodeID int, term uint64, entr
 		if cTerm == 0 {
 			cTerm = entry.Term
 		}
+		o.noteCommittedLocked(entry.Index)
 		o.committed[entry.Index] = committedRecord{
 			Index:           entry.Index,
 			Term:            entry.Term,
@@ -425,6 +427,7 @@ func (o *InvariantOracle) Audit(tick uint64, views []raft.NodeStateView, exhaust
 					if cTerm == 0 {
 						cTerm = e.Term
 					}
+					o.noteCommittedLocked(idx)
 					o.committed[idx] = committedRecord{
 						Index:           idx,
 						Term:            e.Term,
@@ -449,19 +452,16 @@ func (o *InvariantOracle) Audit(tick uint64, views []raft.NodeStateView, exhaust
 
 	// 5. Leader Completeness (§5.4.1): every leader in term >= committedInTerm holds all committed entries.
 	if len(o.committed) > 0 {
-		committedIdxs := make([]uint64, 0, len(o.committed))
-		for idx := range o.committed {
-			committedIdxs = append(committedIdxs, idx)
-		}
-		sort.Slice(committedIdxs, func(a, b int) bool { return committedIdxs[a] < committedIdxs[b] })
-
+		committedIdxs := o.committedOrder
 		for i := range views {
 			v := views[i]
 			if v.IsDead || v.Role != raft.Leader {
 				continue
 			}
 			o.completenessStatus.Checks++
-			for _, idx := range committedIdxs {
+			// Entries below the leader's snapshot are skipped without side effects.
+			from := sort.Search(len(committedIdxs), func(k int) bool { return committedIdxs[k] >= v.SnapshotIndex })
+			for _, idx := range committedIdxs[from:] {
 				c := o.committed[idx]
 				if v.CurrentTerm < c.CommittedInTerm {
 					continue
@@ -583,6 +583,21 @@ func (o *InvariantOracle) checkLogMatchingPairLocked(tick uint64, a, b raft.Node
 }
 
 // Report returns a structured snapshot of all invariant checks and any recorded violations.
+// noteCommittedLocked records a newly committed index in committedOrder,
+// keeping it sorted. Commits almost always arrive in ascending order, so this
+// is an append in the common case.
+func (o *InvariantOracle) noteCommittedLocked(idx uint64) {
+	n := len(o.committedOrder)
+	if n == 0 || o.committedOrder[n-1] < idx {
+		o.committedOrder = append(o.committedOrder, idx)
+		return
+	}
+	pos := sort.Search(n, func(i int) bool { return o.committedOrder[i] >= idx })
+	o.committedOrder = append(o.committedOrder, 0)
+	copy(o.committedOrder[pos+1:], o.committedOrder[pos:])
+	o.committedOrder[pos] = idx
+}
+
 func (o *InvariantOracle) Report() InvariantReport {
 	o.mu.Lock()
 	defer o.mu.Unlock()

@@ -5,6 +5,15 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.3.0] - 2026-12-22
+
+### Changed
+- **Faster per-step auditing**: the simulator no longer copies every node's full log just to read its role, term or liveness. New `Node.Status()` returns the scalar state without the log, and `Node.SnapshotInto` refills a reused view buffer for the per-step invariant audit instead of allocating fresh views on every event. Sorted node IDs are cached, and the Leader Completeness check keeps committed indices in a sorted list instead of re-sorting the whole committed set on every step. On an Apple M4 (`go test -bench . -benchmem ./pkg/simulator`): the 5-node chaos run went from 24.7 ms and 20.7 MiB to 10.2 ms and 1.3 MiB, the partition scenario from 15.8 ms and 13.0 MiB to 7.7 ms and 1.1 MiB, and the 1000-op benchmark mode from 47.6 ms and 362 MiB to 4.0 ms and 5.8 MiB. JSON reports are byte-identical to 0.2.0 apart from the three wall-clock fields.
+
+### Added
+- `BenchmarkSimulateChaos`, `BenchmarkPartition` and `BenchmarkThroughput`.
+- `FuzzScenarioSafety`, which runs random chaos configurations (1 to 7 nodes, every mode, drops, reordering, duplication, clock skew, snapshots, partitions and crashes) and fails on any safety-invariant violation. 136,000 fuzz executions found none.
+
 ## [0.2.0] - 2026-11-20
 
 ### Added

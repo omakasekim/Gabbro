@@ -123,12 +123,33 @@ func (n *Node) LastLogTerm() uint64 {
 
 // StateSnapshot returns a race-free point-in-time copy of the node's state.
 func (n *Node) StateSnapshot() NodeStateView {
+	var v NodeStateView
+	n.SnapshotInto(&v)
+	return v
+}
+
+// SnapshotInto fills dst with a race-free point-in-time copy of the node's
+// state, reusing dst.Log's backing array when it is large enough. Callers that
+// take a view on every simulation step use it to avoid a fresh log allocation
+// per call; dst.Log must not be shared with anything that outlives the next call.
+func (n *Node) SnapshotInto(dst *NodeStateView) {
 	n.mu.Lock()
 	defer n.mu.Unlock()
 
-	logCopy := make([]LogEntry, len(n.Log))
-	copy(logCopy, n.Log)
+	logCopy := append(dst.Log[:0], n.Log...)
+	*dst = n.statusLocked()
+	dst.Log = logCopy
+}
 
+// Status returns the node's scalar state without copying the log
+// (NodeStateView.Log is nil). Use it when only role, term or liveness is needed.
+func (n *Node) Status() NodeStateView {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	return n.statusLocked()
+}
+
+func (n *Node) statusLocked() NodeStateView {
 	return NodeStateView{
 		ID:                 n.ID,
 		Role:               n.Role,
@@ -143,7 +164,6 @@ func (n *Node) StateSnapshot() NodeStateView {
 		AppliedDigest:      n.AppliedDigest,
 		LastLogIndex:       n.lastLogIndexLocked(),
 		LastLogTerm:        n.lastLogTermLocked(),
-		Log:                logCopy,
 		SnapshotsTaken:     n.SnapshotsTaken,
 		SnapshotsSent:      n.SnapshotsSent,
 		SnapshotsInstalled: n.SnapshotsInstalled,

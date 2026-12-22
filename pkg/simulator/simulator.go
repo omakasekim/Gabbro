@@ -171,6 +171,10 @@ type Simulator struct {
 	proposedAtTick  map[entryKey]uint64
 	committedAtTick map[uint64]uint64
 	commitLatencies []uint64
+
+	// Reused per-step buffers (read-only for callers)
+	idCache []int
+	viewBuf []raft.NodeStateView
 }
 
 func New(nodeCount int, seed int64) *Simulator {
@@ -231,12 +235,27 @@ func New(nodeCount int, seed int64) *Simulator {
 	return s
 }
 
+// nodeIDs returns the node IDs in ascending order. The slice is cached and
+// must not be modified; it is rebuilt whenever the Nodes map changes.
 func (s *Simulator) nodeIDs() []int {
+	if len(s.idCache) == len(s.Nodes) {
+		valid := true
+		for _, id := range s.idCache {
+			if _, ok := s.Nodes[id]; !ok {
+				valid = false
+				break
+			}
+		}
+		if valid {
+			return s.idCache
+		}
+	}
 	ids := make([]int, 0, len(s.Nodes))
 	for id := range s.Nodes {
 		ids = append(ids, id)
 	}
 	sort.Ints(ids)
+	s.idCache = ids
 	return ids
 }
 
@@ -398,7 +417,7 @@ func (s *Simulator) CompactNode(nodeID int) error {
 	if !ok {
 		return fmt.Errorf("unknown node %d", nodeID)
 	}
-	view := node.StateSnapshot()
+	view := node.Status()
 	return node.CompactLog(view.LastApplied)
 }
 
@@ -599,7 +618,7 @@ func (s *Simulator) ProposeOnLeader(cmd string) (uint64, int, bool) {
 	if leader == nil {
 		return 0, -1, false
 	}
-	term := leader.StateSnapshot().CurrentTerm
+	term := leader.Status().CurrentTerm
 	idx, ok := leader.Propose(cmd)
 	if !ok {
 		return 0, -1, false
@@ -638,7 +657,7 @@ func (s *Simulator) Step() bool {
 		if !exists {
 			return true
 		}
-		view := node.StateSnapshot()
+		view := node.Status()
 		if view.IsDead || view.Role == raft.Leader {
 			return true
 		}
@@ -653,7 +672,7 @@ func (s *Simulator) Step() bool {
 		if !exists {
 			return true
 		}
-		view := node.StateSnapshot()
+		view := node.Status()
 		if view.IsDead || view.Role != raft.Leader {
 			return true
 		}
@@ -666,7 +685,7 @@ func (s *Simulator) Step() bool {
 		if !exists {
 			return true
 		}
-		if targetNode.StateSnapshot().IsDead {
+		if targetNode.Status().IsDead {
 			return true
 		}
 
@@ -718,7 +737,7 @@ func (s *Simulator) Step() bool {
 	}
 
 	if stateChanged && s.AuditEveryStep {
-		_ = s.Oracle.Audit(s.CurrentTick, s.NodeViews(), false)
+		_ = s.Oracle.Audit(s.CurrentTick, s.auditViews(), false)
 	}
 
 	return true
@@ -752,13 +771,27 @@ func (s *Simulator) NodeViews() []raft.NodeStateView {
 	return views
 }
 
+// auditViews refreshes the simulator's reusable per-step view buffer. The
+// oracle copies whatever it keeps, so the buffer can be overwritten next step.
+func (s *Simulator) auditViews() []raft.NodeStateView {
+	ids := s.nodeIDs()
+	if cap(s.viewBuf) < len(ids) {
+		s.viewBuf = make([]raft.NodeStateView, len(ids))
+	}
+	s.viewBuf = s.viewBuf[:len(ids)]
+	for i, id := range ids {
+		s.Nodes[id].SnapshotInto(&s.viewBuf[i])
+	}
+	return s.viewBuf
+}
+
 // GetLeader returns the currently elected leader with the highest term, deterministically breaking ties by ID.
 func (s *Simulator) GetLeader() *raft.Node {
 	var bestLeader *raft.Node
 	var bestTerm uint64
 	for _, id := range s.nodeIDs() {
 		n := s.Nodes[id]
-		view := n.StateSnapshot()
+		view := n.Status()
 		if view.Role == raft.Leader && !view.IsDead {
 			if bestLeader == nil || view.CurrentTerm > bestTerm {
 				bestLeader = n
@@ -781,7 +814,7 @@ func (s *Simulator) GetLeaderForGroup(ids []int) *raft.Node {
 		if !ok {
 			continue
 		}
-		view := n.StateSnapshot()
+		view := n.Status()
 		if view.Role == raft.Leader && !view.IsDead {
 			if bestLeader == nil || view.CurrentTerm > bestTerm {
 				bestLeader = n

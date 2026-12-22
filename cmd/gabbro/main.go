@@ -9,7 +9,7 @@ import (
 	"github.com/omakasekim/Gabbro/pkg/simulator"
 )
 
-const Version = "0.2.0"
+const Version = "0.3.0"
 
 func run(args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("gabbro", flag.ContinueOnError)
