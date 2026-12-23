@@ -168,3 +168,27 @@ func TestCLIOutFileAndValidationErrors(t *testing.T) {
 		}
 	}
 }
+
+func TestExitCodesAndOutputFile(t *testing.T) {
+	var out, errOut bytes.Buffer
+	for args, want := range map[string]int{
+		"-h": 0, "extra": 2, "--drop-rate NaN": 2, "--jitter 18446744073709551615": 2, "--reorder-rate 1 --reorder-delay 18446744073709551615": 2,
+	} {
+		if got := run(strings.Fields(args), &out, &errOut); got != want {
+			t.Errorf("%s: exit %d, want %d", args, got, want)
+		}
+	}
+	dir := t.TempDir()
+	path := filepath.Join(dir, "r.json")
+	for i := 0; i < 2; i++ {
+		if code := run([]string{"--ops", "5", "--format", "json", "--out", path}, &out, &errOut); code != 0 {
+			t.Fatal(errOut.String())
+		}
+	}
+	if left, _ := os.ReadDir(dir); len(left) != 1 {
+		t.Errorf("temporary files left: %v", left)
+	}
+	if code := run([]string{"--ops", "5", "--out", filepath.Join(dir, "missing", "r")}, &out, &errOut); code != 1 {
+		t.Errorf("missing folder: exit %d, want 1", code)
+	}
+}

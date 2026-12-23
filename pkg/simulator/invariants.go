@@ -582,7 +582,6 @@ func (o *InvariantOracle) checkLogMatchingPairLocked(tick uint64, a, b raft.Node
 	}
 }
 
-// Report returns a structured snapshot of all invariant checks and any recorded violations.
 // noteCommittedLocked records a newly committed index in committedOrder,
 // keeping it sorted. Commits almost always arrive in ascending order, so this
 // is an append in the common case.
@@ -598,6 +597,19 @@ func (o *InvariantOracle) noteCommittedLocked(idx uint64) {
 	o.committedOrder[pos] = idx
 }
 
+// committedIndexOf returns the index at which a command was committed.
+func (o *InvariantOracle) committedIndexOf(command string) (uint64, bool) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	for _, idx := range o.committedOrder {
+		if o.committed[idx].Command == command {
+			return idx, true
+		}
+	}
+	return 0, false
+}
+
+// Report returns a structured snapshot of all invariant checks and any recorded violations.
 func (o *InvariantOracle) Report() InvariantReport {
 	o.mu.Lock()
 	defer o.mu.Unlock()

@@ -5,6 +5,26 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+- A deposed leader never stood for election again. A leader runs no election timer, and stepping down on a higher term
+  did not start one, so a cluster in which only that node had an up-to-date log stayed without a leader for ever.
+- A higher term in a vote or replication reply is now adopted in every role (Raft §5.1), not only by a candidate or
+  leader. Runs with the same seed can therefore differ from 0.3.0.
+- `--mode partition` reported PASS without checking what it promises: that the minority's proposals never commit, that
+  another node takes over behind the one-way partition, and that the logs converge. It now fails if they do not, and
+  no longer skips the one-way partition when there is no leader at that moment.
+- `NaN` was accepted as a rate, and very large `--jitter` or `--reorder-delay` values crashed.
+- `--out` replaces the file only after the whole report was written. `-h` exits with 0, extra arguments are an error.
+
+### Added
+- `converged` in the JSON report and a "Log Convergence" line in the text report.
+
+### Changed
+- `--asymmetric-partition` and `--crash-node` with fewer than 3 nodes are refused instead of silently ignored, and
+  `--nodes` is limited to 255.
+
 ## [0.3.0] - 2026-12-22
 
 ### Changed

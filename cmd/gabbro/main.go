@@ -1,10 +1,12 @@
 package main
 
 import (
+	"errors"
 	"flag"
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 
 	"github.com/omakasekim/Gabbro/pkg/simulator"
 )
@@ -33,6 +35,13 @@ func run(args []string, stdout, stderr io.Writer) int {
 	showVersion := fs.Bool("version", false, "Print Gabbro version and exit")
 
 	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return 0
+		}
+		return 2
+	}
+	if fs.NArg() > 0 {
+		fmt.Fprintf(stderr, "Error: unexpected argument %q\n", fs.Arg(0))
 		return 2
 	}
 
@@ -82,7 +91,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	}
 
 	if *outPath != "" {
-		if err := os.WriteFile(*outPath, output, 0o644); err != nil {
+		if err := writeFileAtomic(*outPath, output); err != nil {
 			fmt.Fprintf(stderr, "Error writing report to %s: %v\n", *outPath, err)
 			return 1
 		}
@@ -101,6 +110,43 @@ func run(args []string, stdout, stderr io.Writer) int {
 	}
 
 	return 0
+}
+
+// writeFileAtomic replaces a file through a temporary one in the same folder, so
+// that a failed write leaves the old report as it was. Pipes and devices are
+// written directly.
+func writeFileAtomic(path string, data []byte) error {
+	mode := os.FileMode(0o644)
+	if fi, err := os.Stat(path); err == nil {
+		if !fi.Mode().IsRegular() {
+			return os.WriteFile(path, data, mode)
+		}
+		mode = fi.Mode().Perm()
+	}
+	if real, err := filepath.EvalSymlinks(path); err == nil {
+		path = real
+	}
+	f, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+".*")
+	if err != nil {
+		return err
+	}
+	_, err = f.Write(data)
+	if err == nil {
+		err = f.Chmod(mode)
+	}
+	if err == nil {
+		err = f.Sync()
+	}
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	if err == nil {
+		err = os.Rename(f.Name(), path)
+	}
+	if err != nil {
+		_ = os.Remove(f.Name())
+	}
+	return err
 }
 
 func main() {

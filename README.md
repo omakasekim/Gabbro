@@ -47,7 +47,7 @@ Distributed consensus bugs (split-brain elections, lost commits, stale-reply reg
 By replacing physical clocks and sockets with virtual discrete ticks:
 - **Deterministic Replay**: Passing the same `--seed` and flags reproduces the exact message delivery order, timer firings, fault timeline, cryptographic state digests, and JSON report byte-for-byte, except for the three wall-clock measurements (`duration_ms`, `throughput.ops_per_second`, `throughput.rpc_per_second`).
 - **Fast Fault Exploration**: Multi-fault chaos runs with hundreds of committed entries execute in tens of milliseconds.
-- **Continuous Formal Auditing**: An invariant oracle checks all five Raft Figure 3 safety properties on every simulation step rather than only inspecting final state.
+- **Continuous Auditing**: An invariant oracle checks all five Raft Figure 3 safety properties on every simulation step rather than only inspecting final state. This tests the runs you make; it is not a proof for all runs. While a live log holds more than 256 entries, the per-step comparison of log pairs covers a window at the end of the logs, and the full comparison runs once at the end.
 
 ## Operational Modes
 
@@ -59,9 +59,10 @@ By replacing physical clocks and sockets with virtual discrete ticks:
 ### 2. Partition Failover Verification Mode (`--mode partition`)
 - Executes a deterministic multi-phase split-brain test on a cluster of 3+ nodes:
   1. Warmup replication across a healthy cluster.
-  2. Bidirectional split isolating the current leader in a minority partition; verifies minority proposals never commit while the majority elects a higher-term leader and commits independently.
+  2. Bidirectional split isolating the current leader in a minority partition; verifies minority proposals never commit while the majority elects a higher-term leader.
   3. Partition heal and log/snapshot convergence (overwriting uncommitted minority entries and installing snapshots on lagging nodes if compaction occurred).
-  4. Asymmetric one-way partition blocking the leader's outbound traffic while keeping inbound RPCs open; verifies safe leader failover and final convergence after heal.
+  4. Asymmetric one-way partition blocking the leader's outbound traffic while keeping inbound RPCs open; verifies that another node takes over with a higher term, and that all logs converge after the heal.
+- Fails with exit code 1 if any of these does not happen within its time limit. With heavy packet loss that can also mean the network was too bad, not that Raft is wrong; the message says which step failed.
 
 ### 3. High-Throughput Benchmark Mode (`--mode benchmark`)
 - Disables artificial fault injection (`drop=0`, `reorder=0`, `dup=0`, `jitter=1`) to measure raw in-memory Raft replication throughput (`ops/sec`, `rpc/sec`) and virtual commit latency, followed by an exhaustive post-run 5-invariant audit.
@@ -132,6 +133,14 @@ Run a 5-node cluster with 200 commands, packet drops, reordering, duplication, c
 | `--format` | `text` | Output format: `text` or `json` |
 | `--out` | `""` | Optional file path for report output (defaults to stdout) |
 | `--version` | `false` | Print Gabbro version and exit |
+
+`--nodes` goes up to 255, `--jitter` and `--reorder-delay` up to 1048576 ticks. The asymmetric partition and the node crash need at least 3 nodes.
+
+### Result and exit codes
+
+- `passed` (`RESULT: PASS`) means that no safety invariant was violated. It does not mean that every command was committed: compare `proposed_ops` with `committed_ops`.
+- `converged` tells whether there is a leader and every running node ends with its log. In `simulate` mode it is information only; in `partition` mode it is required.
+- Exit code 0: passed. 1: a violation, no leader, a failed partition step, or the report could not be written. 2: bad command line.
 
 ## Testing & Verification
 

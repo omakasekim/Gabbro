@@ -176,6 +176,21 @@ func (n *Node) notifyTimerResetLocked() {
 	}
 }
 
+// adoptTermLocked moves to a higher term seen in an RPC and becomes a follower
+// (§5.1). A leader runs no election timer, so a deposed one must start it again:
+// otherwise it never stands for election, even when no other node can win.
+func (n *Node) adoptTermLocked(term uint64) {
+	wasLeader := n.Role == Leader
+	n.CurrentTerm = term
+	n.Role = Follower
+	n.VotedFor = -1
+	n.VotesGranted = make(map[int]bool)
+	n.VotesReceived = 0
+	if wasLeader {
+		n.notifyTimerResetLocked()
+	}
+}
+
 // Crash halts the node while preserving durable Raft state (term, vote, log, snapshot).
 func (n *Node) Crash() {
 	n.mu.Lock()
@@ -249,11 +264,7 @@ func (n *Node) HandleRequestVote(args RequestVoteArgs) RequestVoteReply {
 	}
 
 	if args.Term > n.CurrentTerm {
-		n.CurrentTerm = args.Term
-		n.Role = Follower
-		n.VotedFor = -1
-		n.VotesGranted = make(map[int]bool)
-		n.VotesReceived = 0
+		n.adoptTermLocked(args.Term)
 	}
 
 	reply := RequestVoteReply{
@@ -292,16 +303,16 @@ func (n *Node) HandleVoteReply(reply RequestVoteReply, from int) {
 	n.mu.Lock()
 	defer n.mu.Unlock()
 
-	if n.IsDead || n.Role != Candidate {
+	if n.IsDead {
 		return
 	}
 
 	if reply.Term > n.CurrentTerm {
-		n.CurrentTerm = reply.Term
-		n.Role = Follower
-		n.VotedFor = -1
-		n.VotesGranted = make(map[int]bool)
-		n.VotesReceived = 0
+		n.adoptTermLocked(reply.Term)
+		return
+	}
+
+	if n.Role != Candidate {
 		return
 	}
 
@@ -436,11 +447,7 @@ func (n *Node) HandleAppendEntries(args AppendEntriesArgs) AppendEntriesReply {
 	}
 
 	if args.Term > n.CurrentTerm {
-		n.CurrentTerm = args.Term
-		n.Role = Follower
-		n.VotedFor = -1
-		n.VotesGranted = make(map[int]bool)
-		n.VotesReceived = 0
+		n.adoptTermLocked(args.Term)
 	} else if n.Role == Candidate {
 		// Step down in same term without clearing VotedFor (preserves single-vote-per-term rule)
 		n.Role = Follower
@@ -549,16 +556,16 @@ func (n *Node) HandleAppendEntriesReply(reply AppendEntriesReply, from int) {
 	n.mu.Lock()
 	defer n.mu.Unlock()
 
-	if n.IsDead || n.Role != Leader {
+	if n.IsDead {
 		return
 	}
 
 	if reply.Term > n.CurrentTerm {
-		n.CurrentTerm = reply.Term
-		n.Role = Follower
-		n.VotedFor = -1
-		n.VotesGranted = make(map[int]bool)
-		n.VotesReceived = 0
+		n.adoptTermLocked(reply.Term)
+		return
+	}
+
+	if n.Role != Leader {
 		return
 	}
 
@@ -628,11 +635,7 @@ func (n *Node) HandleInstallSnapshot(args InstallSnapshotArgs) InstallSnapshotRe
 	}
 
 	if args.Term > n.CurrentTerm {
-		n.CurrentTerm = args.Term
-		n.Role = Follower
-		n.VotedFor = -1
-		n.VotesGranted = make(map[int]bool)
-		n.VotesReceived = 0
+		n.adoptTermLocked(args.Term)
 	} else if n.Role == Candidate {
 		n.Role = Follower
 		n.VotesGranted = make(map[int]bool)
@@ -699,16 +702,16 @@ func (n *Node) HandleInstallSnapshotReply(reply InstallSnapshotReply, from int) 
 	n.mu.Lock()
 	defer n.mu.Unlock()
 
-	if n.IsDead || n.Role != Leader {
+	if n.IsDead {
 		return
 	}
 
 	if reply.Term > n.CurrentTerm {
-		n.CurrentTerm = reply.Term
-		n.Role = Follower
-		n.VotedFor = -1
-		n.VotesGranted = make(map[int]bool)
-		n.VotesReceived = 0
+		n.adoptTermLocked(reply.Term)
+		return
+	}
+
+	if n.Role != Leader {
 		return
 	}
 

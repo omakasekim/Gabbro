@@ -26,6 +26,11 @@ type ScenarioConfig struct {
 	CrashNode           bool    `json:"crash_node"`
 }
 
+const (
+	maxNodes = 255     // every step compares every pair of nodes
+	maxDelay = 1 << 20 // ticks
+)
+
 // Validate checks ScenarioConfig bounds and returns a descriptive error if invalid.
 func (c ScenarioConfig) Validate() error {
 	switch c.Mode {
@@ -33,8 +38,17 @@ func (c ScenarioConfig) Validate() error {
 	default:
 		return fmt.Errorf("invalid mode %q: expected 'simulate', 'partition', or 'benchmark'", c.Mode)
 	}
-	if c.Nodes < 1 {
-		return fmt.Errorf("invalid nodes %d: must be >= 1", c.Nodes)
+	if c.Nodes < 1 || c.Nodes > maxNodes {
+		return fmt.Errorf("invalid nodes %d: must be within [1, %d]", c.Nodes, maxNodes)
+	}
+	if c.Mode == "simulate" && c.Nodes < 3 && (c.AsymmetricPartition || c.CrashNode) {
+		return fmt.Errorf("asymmetric-partition and crash-node require at least 3 nodes, got %d", c.Nodes)
+	}
+	if c.MaxDelayTicks > maxDelay {
+		return fmt.Errorf("invalid jitter %d: must be at most %d ticks", c.MaxDelayTicks, maxDelay)
+	}
+	if c.ReorderExtraTicks > maxDelay {
+		return fmt.Errorf("invalid reorder-delay %d: must be at most %d ticks", c.ReorderExtraTicks, maxDelay)
 	}
 	if c.Mode == "partition" && c.Nodes < 3 {
 		return fmt.Errorf("partition mode requires at least 3 nodes, got %d", c.Nodes)
@@ -42,16 +56,16 @@ func (c ScenarioConfig) Validate() error {
 	if c.Ops < 0 {
 		return fmt.Errorf("invalid ops %d: must be >= 0", c.Ops)
 	}
-	if c.DropRate < 0 || c.DropRate > 1 {
+	if !(c.DropRate >= 0 && c.DropRate <= 1) { // also refuses NaN
 		return fmt.Errorf("invalid drop-rate %.4f: must be within [0.0, 1.0]", c.DropRate)
 	}
-	if c.ReorderRate < 0 || c.ReorderRate > 1 {
+	if !(c.ReorderRate >= 0 && c.ReorderRate <= 1) {
 		return fmt.Errorf("invalid reorder-rate %.4f: must be within [0.0, 1.0]", c.ReorderRate)
 	}
-	if c.DuplicateRate < 0 || c.DuplicateRate > 1 {
+	if !(c.DuplicateRate >= 0 && c.DuplicateRate <= 1) {
 		return fmt.Errorf("invalid dup-rate %.4f: must be within [0.0, 1.0]", c.DuplicateRate)
 	}
-	if c.ClockSkew < 0 || c.ClockSkew > 0.75 {
+	if !(c.ClockSkew >= 0 && c.ClockSkew <= 0.75) {
 		return fmt.Errorf("invalid clock-skew %.4f: must be within [0.0, 0.75]", c.ClockSkew)
 	}
 	return nil
@@ -122,6 +136,7 @@ type SimulationReport struct {
 	Faults       []FaultEventRecord `json:"faults_injected"`
 	Invariants   InvariantReport    `json:"invariants"`
 	Cluster      []NodeSummary      `json:"cluster"`
+	Converged    bool               `json:"converged"`
 	Passed       bool               `json:"passed"`
 	Failure      string             `json:"failure,omitempty"`
 }
@@ -265,6 +280,7 @@ func (s *Simulator) BuildReport(version string, cfg ScenarioConfig, elapsed time
 		Faults:     faultsCopy,
 		Invariants: invReport,
 		Cluster:    cluster,
+		Converged:  s.converged(),
 		Passed:     passed,
 		Failure:    failureMsg,
 	}
@@ -303,7 +319,7 @@ func (r SimulationReport) FormatText() string {
 	fmt.Fprintf(&b, "Log Matching (§5.3):         %s\n", statusStr(r.Invariants.LogMatching))
 	fmt.Fprintf(&b, "Leader Completeness (§5.4):  %s\n", statusStr(r.Invariants.LeaderCompleteness))
 	fmt.Fprintf(&b, "State Machine Safety (§5.4): %s\n", statusStr(r.Invariants.StateMachineSafety))
-	fmt.Fprintf(&b, "Audit Coverage:              %d ticks audited | %d elections | %d terms | %d committed entries\n",
+	fmt.Fprintf(&b, "Audit Coverage:              %d audits | %d elections | %d terms | %d committed entries\n",
 		r.Invariants.ChecksExecuted, r.Invariants.ElectionsObserved, r.Invariants.TermsObserved, r.Invariants.CommittedEntriesVerified)
 
 	fmt.Fprintf(&b, "\n=== Simulation Telemetry ===\n")
@@ -330,6 +346,11 @@ func (r SimulationReport) FormatText() string {
 		}
 	}
 
+	if r.Converged {
+		fmt.Fprintf(&b, "\nLog Convergence:             yes, every running node holds the leader's log\n")
+	} else {
+		fmt.Fprintf(&b, "\nLog Convergence:             no, some running nodes lack entries of the leader or there is no leader\n")
+	}
 	fmt.Fprintf(&b, "\nPhysical Execution Duration: %.3fms (deterministic replayable)\n", r.DurationMs)
 	if !r.Passed {
 		fmt.Fprintf(&b, "RESULT: FAIL (%s)\n", r.Failure)
@@ -349,6 +370,35 @@ func waitForLeader(sim *Simulator, maxTicks uint64) bool {
 		sim.RunFor(20)
 	}
 	return sim.GetLeader() != nil
+}
+
+// converged reports whether there is a leader and every running node ends with
+// the same log entry as it. By Log Matching their logs are then the same.
+func (s *Simulator) converged() bool {
+	leader := s.GetLeader()
+	if leader == nil {
+		return false
+	}
+	want := leader.Status()
+	for _, id := range s.nodeIDs() {
+		v := s.Nodes[id].Status()
+		if !v.IsDead && (v.LastLogIndex != want.LastLogIndex || v.LastLogTerm != want.LastLogTerm) {
+			return false
+		}
+	}
+	return true
+}
+
+// runUntilTrue advances in small steps until done holds or maxTicks have passed.
+func runUntilTrue(sim *Simulator, maxTicks uint64, done func() bool) bool {
+	deadline := sim.CurrentTick + maxTicks
+	for !done() {
+		if sim.CurrentTick >= deadline {
+			return false
+		}
+		sim.RunFor(20)
+	}
+	return true
 }
 
 // RunScenario dispatches to the requested simulation, partition, or benchmark scenario.
@@ -547,6 +597,7 @@ func RunPartitionScenario(version string, cfg ScenarioConfig) (SimulationReport,
 	sim.RunFor(80)
 
 	// Phase 2: Bidirectional split isolating current leader in minority
+	waitForLeader(sim, 1000)
 	oldLeader := sim.GetLeader()
 	if oldLeader == nil {
 		err := fmt.Errorf("partition scenario: no leader before bidirectional split")
@@ -574,20 +625,17 @@ func RunPartitionScenario(version string, cfg ScenarioConfig) (SimulationReport,
 	})
 
 	// Minority leader proposes entries that MUST NOT commit
-	oldLeader.Propose("MINORITY_UNCOMMITTED_1")
-	oldLeader.Propose("MINORITY_UNCOMMITTED_2")
+	minorityOps := []string{"MINORITY_UNCOMMITTED_1", "MINORITY_UNCOMMITTED_2"}
+	for _, op := range minorityOps {
+		oldLeader.Propose(op)
+	}
+	oldTerm := oldLeader.Status().CurrentTerm
 
 	// Wait for majority partition to elect a new higher-term leader
-	deadline := sim.CurrentTick + 1000
-	for sim.CurrentTick < deadline {
+	if !runUntilTrue(sim, 1000, func() bool {
 		cand := sim.GetLeaderForGroup(majority)
-		if cand != nil && cand.StateSnapshot().CurrentTerm > oldLeader.StateSnapshot().CurrentTerm {
-			break
-		}
-		sim.RunFor(20)
-	}
-	newLeader := sim.GetLeaderForGroup(majority)
-	if newLeader == nil {
+		return cand != nil && cand.Status().CurrentTerm > oldTerm
+	}) {
 		err := fmt.Errorf("partition scenario: majority %v failed to elect leader", majority)
 		return sim.BuildReport(version, cfg, time.Since(start), err), err
 	}
@@ -616,6 +664,17 @@ func RunPartitionScenario(version string, cfg ScenarioConfig) (SimulationReport,
 		}
 	}
 	sim.RunFor(120)
+	minorityCommitted := func() error {
+		for _, op := range minorityOps {
+			if idx, ok := sim.Oracle.committedIndexOf(op); ok {
+				return fmt.Errorf("partition scenario: %s, proposed to the minority leader, was committed at index %d", op, idx)
+			}
+		}
+		return nil
+	}
+	if err := minorityCommitted(); err != nil {
+		return sim.BuildReport(version, cfg, time.Since(start), err), err
+	}
 
 	// Phase 3: Heal bidirectional split and converge
 	sim.ClearPartitions()
@@ -627,51 +686,66 @@ func RunPartitionScenario(version string, cfg ScenarioConfig) (SimulationReport,
 	sim.RunFor(160)
 
 	// Phase 4: Asymmetric partition blocking current leader outbound traffic to majority peers
+	if !waitForLeader(sim, 1000) {
+		err := fmt.Errorf("partition scenario: no leader before asymmetric partition")
+		return sim.BuildReport(version, cfg, time.Since(start), err), err
+	}
 	curLeader := sim.GetLeader()
-	if curLeader != nil {
-		peers := make([]int, 0, cfg.Nodes-1)
-		for id := 0; id < cfg.Nodes; id++ {
-			if id != curLeader.ID {
-				peers = append(peers, id)
-			}
+	cutTerm := curLeader.Status().CurrentTerm
+	peers := make([]int, 0, cfg.Nodes-1)
+	for id := 0; id < cfg.Nodes; id++ {
+		if id != curLeader.ID {
+			peers = append(peers, id)
 		}
-		sim.SetAsymmetricPartition([]int{curLeader.ID}, peers)
-		sim.FaultLog = append(sim.FaultLog, FaultEventRecord{
-			Tick:        sim.CurrentTick,
-			Type:        string(FaultAsymmetricPartition),
-			Description: fmt.Sprintf("asymmetric drop %v -x-> %v (inbound replies still allowed)", []int{curLeader.ID}, peers),
-		})
-		sim.RunFor(160)
-
-		// Propose phase 3 ops on whichever leader holds quorum
-		for i := 0; i < phase3Ops; i++ {
-			if sim.GetLeader() == nil {
-				waitForLeader(sim, 500)
-			}
-			opSeq++
-			sim.ProposeOnLeader(fmt.Sprintf("PHASE3_ASYM_TX_%05d", opSeq))
-			if i%5 == 0 {
-				sim.RunFor(8)
-			}
-		}
-		sim.RunFor(80)
-
-		// Heal asymmetric partition
-		sim.ClearPartitions()
-		sim.FaultLog = append(sim.FaultLog, FaultEventRecord{
-			Tick:        sim.CurrentTick,
-			Type:        string(FaultHeal),
-			Description: "healed asymmetric partition",
-		})
-		sim.RunFor(200)
+	}
+	sim.SetAsymmetricPartition([]int{curLeader.ID}, peers)
+	sim.FaultLog = append(sim.FaultLog, FaultEventRecord{
+		Tick:        sim.CurrentTick,
+		Type:        string(FaultAsymmetricPartition),
+		Description: fmt.Sprintf("asymmetric drop %v -x-> %v (inbound replies still allowed)", []int{curLeader.ID}, peers),
+	})
+	sim.RunFor(160)
+	if !runUntilTrue(sim, 1000, func() bool {
+		l := sim.GetLeader()
+		return l != nil && l.ID != curLeader.ID && l.Status().CurrentTerm > cutTerm
+	}) {
+		err := fmt.Errorf("partition scenario: no node took over from leader %d, whose outbound traffic is blocked", curLeader.ID)
+		return sim.BuildReport(version, cfg, time.Since(start), err), err
 	}
 
+	// Propose phase 3 ops on whichever leader holds quorum
+	for i := 0; i < phase3Ops; i++ {
+		if sim.GetLeader() == nil {
+			waitForLeader(sim, 500)
+		}
+		opSeq++
+		sim.ProposeOnLeader(fmt.Sprintf("PHASE3_ASYM_TX_%05d", opSeq))
+		if i%5 == 0 {
+			sim.RunFor(8)
+		}
+	}
+	sim.RunFor(80)
+
+	// Heal asymmetric partition
+	sim.ClearPartitions()
+	sim.FaultLog = append(sim.FaultLog, FaultEventRecord{
+		Tick:        sim.CurrentTick,
+		Type:        string(FaultHeal),
+		Description: "healed asymmetric partition",
+	})
+	sim.RunFor(200)
+	converged := runUntilTrue(sim, 5000, sim.converged)
+
 	elapsed := time.Since(start)
-	invErr := sim.VerifyInvariants()
-	consErr := sim.CheckLogConsistency()
-	finalErr := invErr
+	finalErr := sim.VerifyInvariants()
 	if finalErr == nil {
-		finalErr = consErr
+		finalErr = sim.CheckLogConsistency()
+	}
+	if finalErr == nil {
+		finalErr = minorityCommitted()
+	}
+	if finalErr == nil && !converged {
+		finalErr = fmt.Errorf("partition scenario: logs did not converge within 5000 ticks after the network healed")
 	}
 
 	return sim.BuildReport(version, cfg, elapsed, finalErr), finalErr
