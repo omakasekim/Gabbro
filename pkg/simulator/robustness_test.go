@@ -108,3 +108,21 @@ func TestReplayIsIdentical(t *testing.T) {
 		}
 	}
 }
+
+// Nothing forbids the minority's entries to commit after the heal unless the
+// majority committed something in the meantime, so a short run must do that too.
+func TestPartitionScenarioWithFewOps(t *testing.T) {
+	for ops := 0; ops <= 4; ops++ {
+		for seed := int64(0); seed < 20; seed++ {
+			r, err := RunScenario("test", ScenarioConfig{
+				Mode: "partition", Nodes: 5, Seed: seed, Ops: ops, MaxDelayTicks: 4,
+			})
+			if err != nil || !r.Passed {
+				t.Fatalf("%d ops, seed %d: %v", ops, seed, err)
+			}
+			if r.Throughput.ProposedOps != uint64(ops) {
+				t.Fatalf("%d ops, seed %d: proposed %d", ops, seed, r.Throughput.ProposedOps)
+			}
+		}
+	}
+}

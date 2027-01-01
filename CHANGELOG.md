@@ -5,6 +5,13 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+- `--mode partition` with `--ops 1` or `--ops 2` always failed with "proposed to the minority leader, was committed".
+  The majority committed nothing during the split, so Raft allows the minority's entries to win after the heal. At
+  least one command is now proposed to the majority. Runs with more commands are unchanged.
+
 ## [0.4.0] - 2026-12-24
 
 ### Fixed

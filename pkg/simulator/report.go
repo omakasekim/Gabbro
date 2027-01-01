@@ -583,6 +583,9 @@ func RunPartitionScenario(version string, cfg ScenarioConfig) (SimulationReport,
 
 	phase1Ops := cfg.Ops / 4
 	phase2Ops := cfg.Ops / 3
+	if phase2Ops == 0 && cfg.Ops > 0 {
+		phase2Ops = 1 // without a commit of the majority the minority's entries may win
+	}
 	phase3Ops := cfg.Ops - phase1Ops - phase2Ops
 	opSeq := 0
 
